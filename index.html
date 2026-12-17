@@ -517,7 +517,7 @@ function chipsHTML(mode){
 
 function calendarHTML(){
   var first=new Date(ui.y,ui.m,1);
-  var startIdx=(first.getDay()+6)%7;
+  var startIdx=first.getDay();
   var start=new Date(ui.y,ui.m,1-startIdx);
   var evs=viewEvents(),i;
   var byDay={};
@@ -531,7 +531,7 @@ function calendarHTML(){
     for(var k=0;k<list.length && k<3;k++) bars+='<span class="bar" style="background:'+member(list[k].owner).color+'"></span>';
     cells+='<button type="button" class="day'+(inM?'':' out')+(ds===ui.sel?' sel':'')+(tdy?' today':'')+'" data-act="selDay" data-d="'+ds+'" aria-label="'+ds+'"><span class="n">'+d.getDate()+'</span><span class="bars">'+bars+'</span>'+(list.length>3?'<span class="more">+'+(list.length-3)+'</span>':'')+'</button>';
   }
-  var wds=''; var W=['Mo','Tu','We','Th','Fr','Sa','Su'];
+  var wds=''; var W=['Su','Mo','Tu','We','Th','Fr','Sa'];
   for(i=0;i<7;i++) wds+='<div class="wd">'+W[i]+'</div>';
   return '<div class="cal"><div class="grid">'+wds+'</div><div class="grid">'+cells+'</div></div>';
 }
