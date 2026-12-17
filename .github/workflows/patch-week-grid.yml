@@ -1,0 +1,36 @@
+name: Patch week grid
+"on":
+  push:
+    paths:
+      - '.github/workflows/patch-week-grid.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start week on Sunday
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('index.html')
+          s = p.read_text()
+          old1 = "var startIdx=(first.getDay()+6)%7;"
+          new1 = "var startIdx=first.getDay();"
+          old2 = "var W=['Mo','Tu','We','Th','Fr','Sa','Su'];"
+          new2 = "var W=['Su','Mo','Tu','We','Th','Fr','Sa'];"
+          if old1 not in s and old2 not in s:
+              print('Already patched')
+              raise SystemExit(0)
+          assert old1 in s and old2 in s, 'expected lines not found'
+          s = s.replace(old1, new1).replace(old2, new2)
+          p.write_text(s)
+          PY
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git commit -m "Start the week grid on Sunday and end it on Saturday"
+          git push
