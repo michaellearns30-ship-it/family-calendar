@@ -39,6 +39,12 @@ button{font:inherit;color:inherit}
 /* guest bar */
 .gbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;font-size:13px;color:#4C5047;margin-top:10px}
 .gbtn{margin-left:auto;height:38px;border-radius:999px;border:0;background:var(--accent);color:#fff;font-weight:700;font-size:13px;padding:0 15px;cursor:pointer;white-space:nowrap}
+.livebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding:0 2px;font-size:13px;color:#4C5047}
+.livebar .st{display:inline-flex;align-items:center;gap:7px}
+.livedot{width:8px;height:8px;border-radius:50%;background:#B8BAAD;flex:0 0 8px}
+.livebar.on .livedot{background:#2E9E6B}
+.livebar.err .livedot{background:#C98A2B}
+.livebar .gbtn{height:34px;font-size:12.5px;padding:0 13px}
 
 /* calendar */
 .cal{background:var(--card);border-radius:22px;padding:10px 8px 8px;margin-top:10px;border:1px solid rgba(31,33,28,.04);box-shadow:0 1px 0 rgba(31,33,28,.02),0 10px 28px rgba(31,33,28,.06)}
@@ -159,6 +165,11 @@ var MONTHS=['January','February','March','April','May','June','July','August','S
 var DAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 var KEY='famcal.v1';
 var MAX_BLOCKS=300;
+var LIVE_URL='https://tlkvwteyhlplrnszjhqv.supabase.co/rest/v1/workshop_ledger';
+var LIVE_KEY='sb_publishable_rqTZkbcMU_wDP2Gx3bAlGA_93DZvSr8';
+var LIVE_ROW='family-calendar';
+var LIVE_LS='famcal.live';
+var LIVE_EVERY=30000;
 
 var IC={
   chevL:'<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
@@ -280,6 +291,163 @@ function setMe(id){try{sessionStorage.setItem('famcal.me',id)}catch(e){}}
 function mineKey(gid){return 'famcal.mine.'+gid}
 function loadMine(gid){try{var r=localStorage.getItem(mineKey(gid));var a=r?JSON.parse(r):[];return Array.isArray(a)?a:[]}catch(e){return []}}
 function saveMine(){try{localStorage.setItem(mineKey(G.p.guest.id),JSON.stringify(G.mine))}catch(e){toast('Could not save on this phone.')}}
+
+/* ------------------------------------------------------------------ *
+ *  Live sync (optional): one shared row, unlocked by a family passcode
+ * ------------------------------------------------------------------ */
+var live={pass:'',status:'off',msg:'',updatedAt:0,timer:null,pulling:false,pushing:false,pending:false};
+
+function liveHash(p){return hashPin(String(p)+'|famcal-live')}
+function liveHeaders(extra){
+  var h={'apikey':LIVE_KEY,'Authorization':'Bearer '+LIVE_KEY,'Content-Type':'application/json'};
+  if(extra) for(var k in extra) h[k]=extra[k];
+  return h;
+}
+function liveLoadPass(){try{var o=JSON.parse(localStorage.getItem(LIVE_LS)||'null');return (o&&o.pass)?String(o.pass):''}catch(e){return ''}}
+function liveSavePass(pass){try{if(pass)localStorage.setItem(LIVE_LS,JSON.stringify({pass:pass}));else localStorage.removeItem(LIVE_LS)}catch(e){}}
+function liveGetRow(){
+  return fetch(LIVE_URL+'?id=eq.'+LIVE_ROW+'&select=id,data',{headers:liveHeaders(),cache:'no-store'}).then(function(r){
+    if(!r.ok) throw new Error('net');
+    return r.json();
+  }).then(function(a){return (a&&a[0]&&a[0].data)?a[0].data:null});
+}
+function livePatchRow(data){
+  return fetch(LIVE_URL+'?id=eq.'+LIVE_ROW,{method:'PATCH',headers:liveHeaders({'Prefer':'return=minimal'}),body:JSON.stringify({data:data})}).then(function(r){
+    if(!r.ok) throw new Error('net');
+    return true;
+  });
+}
+function liveInsertRow(data){
+  return fetch(LIVE_URL,{method:'POST',headers:liveHeaders({'Prefer':'return=minimal'}),body:JSON.stringify({id:LIVE_ROW,data:data})}).then(function(r){
+    if(r.status===409) return 'exists';
+    if(!r.ok) throw new Error('net');
+    return 'ok';
+  });
+}
+function liveBarInner(){
+  var on=live.status==='on'&&live.pass;
+  var txt=live.status==='on'?'Live: connected':(live.status==='err'?(live.msg||'Live: not connected'):'Live: not connected');
+  var btn=on
+    ? '<button type="button" class="gbtn" data-act="stopLive">Stop live</button>'
+    : '<button type="button" class="gbtn" data-act="openLive">Connect</button>';
+  return '<span class="st"><span class="livedot"></span>'+esc(txt)+'</span>'+btn;
+}
+function liveBarClass(){return 'livebar '+(live.status==='on'?'on':(live.status==='err'?'err':''))}
+function liveBarHTML(){return '<div class="'+liveBarClass()+'" id="livebar">'+liveBarInner()+'</div>'}
+function liveBarUpdate(){
+  var el=document.getElementById('livebar');
+  if(!el) return;
+  el.className=liveBarClass();
+  el.innerHTML=liveBarInner();
+}
+function liveTimerStop(){ if(live.timer){clearInterval(live.timer);live.timer=null} }
+function liveStart(){
+  liveTimerStop();
+  live.timer=setInterval(function(){ livePull(); },LIVE_EVERY);
+  livePull();
+}
+function liveJoin(pass,data){
+  live.pass=pass; live.status='on'; live.msg=''; live.updatedAt=data.updatedAt||0;
+  live.pending=false; live.pulling=false; live.pushing=false;
+  liveSavePass(pass);
+  ui.sheet=null;
+  liveStart();
+  render();
+  toast('Live is on');
+}
+function liveFail(e){
+  live.pulling=false; live.pushing=false;
+  live.status='err';
+  live.msg=(e&&e.message==='pass')?'Live: that passcode is not right.':'Live: no internet. Try again.';
+  if(ui.sheet==='live') renderSheet();
+  liveBarUpdate();
+}
+function connectLiveWith(pass){
+  live.pulling=true;
+  liveGetRow().then(function(row){
+    live.pulling=false;
+    var now=Date.now();
+    if(!row){
+      var data={v:1,pass:pass,events:S.events,updatedAt:now};
+      return liveInsertRow(data).then(function(res){
+        if(res==='ok'){ liveJoin(pass,data); return; }
+        return connectLiveExisting(pass);
+      });
+    }
+    return connectLiveExisting(pass,row);
+  }).catch(liveFail);
+}
+function connectLiveExisting(pass,row){
+  var p=row?Promise.resolve(row):liveGetRow();
+  return p.then(function(r){
+    if(!r) throw new Error('net');
+    if(r.pass && r.pass!==pass) throw new Error('pass');
+    var evs=Array.isArray(r.events)?r.events:[];
+    if(r.pass && evs.length){ S.events=evs; saveS(); }
+    else if(!r.pass && evs.length && (!S.events||!S.events.length)){ S.events=evs; saveS(); }
+    var data={v:1,pass:pass,events:S.events,updatedAt:Date.now()};
+    return livePatchRow(data).then(function(){ liveJoin(pass,data); });
+  });
+}
+function connectLive(){
+  if(!S) return;
+  var inp=document.getElementById('live_pin'),err=document.getElementById('live_err');
+  var p=String(inp?inp.value:'').trim();
+  if(!/^\d{4,8}$/.test(p)){ if(err) err.textContent='Use 4 to 8 digits for the family passcode.'; if(inp) inp.focus(); return; }
+  connectLiveWith(liveHash(p));
+}
+function stopLive(){
+  if(!confirm('Stop live on this phone? The events stay on this phone.')) return;
+  liveTimerStop();
+  live.pass=''; live.status='off'; live.msg=''; live.updatedAt=0; live.pending=false;
+  liveSavePass('');
+  ui.sheet=null; render(); toast('Live is off');
+}
+function livePush(){
+  if(!live.pass||!S) return;
+  var data={v:1,pass:live.pass,events:S.events,updatedAt:Date.now()};
+  live.pushing=true;
+  livePatchRow(data).then(function(){
+    live.pushing=false; live.pending=false; live.updatedAt=data.updatedAt;
+    live.status='on'; live.msg='';
+    liveBarUpdate();
+  }).catch(function(){
+    live.pushing=false; live.pending=true;
+    live.status='err'; live.msg='Live: could not save. Check the internet.';
+    liveBarUpdate();
+  });
+}
+function livePull(){
+  if(!live.pass||!S||G) return;
+  if(live.pending){ livePush(); return; }
+  if(live.pushing||live.pulling) return;
+  live.pulling=true;
+  liveGetRow().then(function(row){
+    live.pulling=false;
+    if(!row||!row.pass){
+      if(live.status!=='off'){ live.status='off'; live.msg=''; liveBarUpdate(); }
+      return;
+    }
+    if(row.pass!==live.pass){
+      live.status='err'; live.msg='Live: the family passcode changed on the other phone.';
+      liveBarUpdate(); return;
+    }
+    var changed=false,wasBad=live.status!=='on';
+    if(row.updatedAt!==live.updatedAt){
+      live.updatedAt=row.updatedAt;
+      if(Array.isArray(row.events)){ S.events=row.events; saveS(); changed=true; }
+    }
+    live.status='on'; live.msg='';
+    if(changed && !G && unlocked()) render();
+    else if(wasBad) liveBarUpdate();
+  }).catch(function(){
+    live.pulling=false;
+    if(live.status!=='err'||live.msg!=='Live: no internet. Try again.'){
+      live.status='err'; live.msg='Live: no internet. Try again.';
+      liveBarUpdate();
+    }
+  });
+}
 
 /* ------------------------------------------------------------------ *
  *  People and view helpers
@@ -581,7 +749,7 @@ function agendaHTML(mode){
 
 function renderOwner(root){
   var mode='owner';
-  var html='<div class="wrap">'+headerHTML(mode)+calendarHTML()+agendaHTML(mode)+'</div>'+
+  var html='<div class="wrap">'+headerHTML(mode)+liveBarHTML()+calendarHTML()+agendaHTML(mode)+'</div>'+
     '<button type="button" class="fab" data-act="openAdd" aria-label="Add event">'+IC.plus+'Add</button>'+
     '<div id="sheetRoot"></div>';
   root.innerHTML=html;
@@ -612,6 +780,7 @@ function sheetHTML(){
     case 'guests': inner=guestsSheet(); break;
     case 'invite': inner=inviteSheet(); break;
     case 'settings': inner=settingsSheet(); break;
+    case 'live': inner=liveSheet(); break;
     case 'busy': inner=busySheet(); break;
     case 'reply': inner=replySheet(); break;
     case 'import': inner=importSheet(); break;
@@ -730,6 +899,23 @@ function settingsSheet(){
     '</div>';
 }
 
+function liveSheet(){
+  var on=live.status==='on'&&live.pass;
+  return sheetHead('Share live')+
+    '<div class="notice"><b>Both phones see the same events.</b> One family passcode joins them. The first phone sets the passcode. The other phone enters the same passcode once.</div>'+
+    (on?'<p class="ok">Live: connected</p>':'')+
+    (live.status==='err'&&live.msg?'<p class="err">'+esc(live.msg)+'</p>':'')+
+    '<label class="lbl" for="live_pin">Family passcode</label>'+
+    '<input id="live_pin" class="inp" type="password" inputmode="numeric" maxlength="8" placeholder="4 to 8 digits" autocomplete="off">'+
+    '<p class="hint">Use the same passcode on both phones. You only type it once on each phone. This passcode is separate from the passcode that opens the calendar.</p>'+
+    '<p class="err" id="live_err"></p>'+
+    '<div class="sheetfoot">'+
+      (on?'<button type="button" class="btn danger" data-act="stopLive">Stop live</button>':'')+
+      '<button type="button" class="btn ghost" data-act="closeSheet">Cancel</button>'+
+      '<button type="button" class="btn primary grow" data-act="connectLive">'+(on?'Rejoin':'Connect')+'</button>'+
+    '</div>';
+}
+
 function busySheet(){
   var f=ui.form;
   return sheetHead('I am busy')+
@@ -807,14 +993,16 @@ function doSetup(){
   ],events:[],created:todayStr()};
   saveS(); setUnlocked(true); setMe(setupWho);
   ui.y=new Date().getFullYear(); ui.m=new Date().getMonth(); ui.sel=todayStr(); ui.sheet=null;
-  render(); toast('Calendar is ready');
+  render(); if(live.pass) livePull();
+  toast('Calendar is ready');
 }
 
 function doUnlock(){
   var pin=document.getElementById('l_pin'),err=document.getElementById('lockErr');
   if(hashPin((pin.value||'').trim()+'|famcal')!==S.pin){ err.textContent='That passcode is not right.'; pin.value=''; pin.focus(); return; }
   setUnlocked(true); setMe(lockWho);
-  render(); toast('Welcome back, '+member(lockWho).name);
+  render(); if(live.pass) livePull();
+  toast('Welcome back, '+member(lockWho).name);
 }
 
 function saveEvent(){
@@ -837,6 +1025,7 @@ function saveEvent(){
     S.events.push(Object.assign({id:uid('e_')},ev));
   }
   saveS(); ui.sheet=null; ui.editId=null;
+  livePush();
   jumpTo(f.date);
   render(); toast(wasEdit?'Event saved':'Added to calendar');
 }
@@ -845,7 +1034,7 @@ function deleteEvent(){
   if(!ui.editId) return;
   if(!confirm('Delete this event?')) return;
   S.events=S.events.filter(function(e){return e.id!==ui.editId});
-  saveS(); ui.sheet=null; ui.editId=null;
+  saveS(); livePush(); ui.sheet=null; ui.editId=null;
   render(); toast('Event deleted');
 }
 
@@ -866,7 +1055,7 @@ function removeGuest(gid){
   if(!confirm('Remove '+g.name+'? Their busy times will be removed from this calendar too.')) return;
   S.members=S.members.filter(function(m){return m.id!==gid});
   S.events=S.events.filter(function(e){return e.owner!==gid});
-  saveS(); ui.data={}; ui.sheet='guests'; renderSheet(); toast(g.name+' removed');
+  saveS(); livePush(); ui.data={}; ui.sheet='guests'; renderSheet(); toast(g.name+' removed');
 }
 
 function pasteReply(){
@@ -885,7 +1074,7 @@ function importReply(){
   var r=normalizeReply(reply?reply.p:null);
   if(!r){ closeSheet(); return; }
   var res=applyReply(S,r);
-  if(res.added>0){ S=res.S; saveS(); }
+  if(res.added>0){ S=res.S; saveS(); livePush(); }
   reply=null; clearHash(); ui.sheet=null;
   if(res.S.events.length && r.blocks.length){ var first=r.blocks[0]; jumpTo(first.d); }
   render();
@@ -927,7 +1116,7 @@ function importData(file){
     var o=null; try{o=JSON.parse(String(rd.result||''))}catch(e){}
     if(!o||!Array.isArray(o.events)||!Array.isArray(o.members)||!o.pin){ toast('That file is not a calendar backup.'); return; }
     if(!confirm('Replace the calendar on this phone with this backup?')) return;
-    S=o; saveS(); ui.sheet=null; render(); toast('Backup imported');
+    S=o; saveS(); livePush(); ui.sheet=null; render(); toast('Backup imported');
   };
   rd.readAsText(file);
 }
@@ -954,17 +1143,20 @@ var actions={
   pasteReply:pasteReply,
   importReply:importReply,
   openSettings:function(){ ui.sheet='settings'; renderSheet() },
+  openLive:function(){ ui.sheet='live'; renderSheet() },
+  connectLive:connectLive,
+  stopLive:stopLive,
   switchWho:function(){ setUnlocked(false); try{sessionStorage.removeItem('famcal.me')}catch(e){} ui.sheet=null; render() },
   lockNow:function(){ setUnlocked(false); ui.sheet=null; render(); toast('Calendar locked') },
   saveFam:function(){ var v=document.getElementById('set_fam'); var n=String(v?v.value:'').trim().slice(0,40); if(!n){toast('Type a family name.');return} S.familyName=n; saveS(); ui.sheet=null; render(); toast('Family name saved') },
   savePin:function(){ var v=document.getElementById('set_pin'); var p=String(v?v.value:'').trim(); if(!/^\d{4,8}$/.test(p)){toast('Use 4 to 8 digits.');return} S.pin=hashPin(p+'|famcal'); saveS(); ui.sheet=null; render(); toast('Passcode updated') },
   exportData:exportData,
-  resetAll:function(){ if(!confirm('Erase the whole calendar on this phone? This cannot be undone.')) return; if(!confirm('Are you sure? Export a backup first if you might want it back.')) return; try{localStorage.removeItem(KEY)}catch(e){} S=null; ui.sheet=null; setUnlocked(false); clearHash(); render(); toast('Calendar erased') },
+  resetAll:function(){ if(!confirm('Erase the whole calendar on this phone? This cannot be undone.')) return; if(!confirm('Are you sure? Export a backup first if you might want it back.')) return; try{localStorage.removeItem(KEY)}catch(e){} liveTimerStop(); live.pass=''; live.status='off'; live.msg=''; liveSavePass(''); S=null; ui.sheet=null; setUnlocked(false); clearHash(); render(); toast('Calendar erased') },
   setup:doSetup,
   setupWho:function(el){ setupWho=el.dataset.id; render() },
   lockWho:function(el){ lockWho=el.dataset.id; render() },
   unlock:doUnlock,
-  forgot:function(){ if(!confirm('Erase the calendar on this phone and start again? This cannot be undone.')) return; try{localStorage.removeItem(KEY)}catch(e){} S=null; setUnlocked(false); render() },
+  forgot:function(){ if(!confirm('Erase the calendar on this phone and start again? This cannot be undone.')) return; try{localStorage.removeItem(KEY)}catch(e){} liveTimerStop(); live.pass=''; live.status='off'; live.msg=''; liveSavePass(''); S=null; setUnlocked(false); render() },
   startFresh:function(){ reply=null; clearHash(); render() },
   openReply:function(){ ui.sheet='reply'; renderSheet() },
   copyReply:function(){ copyText(replyLink()) },
@@ -1001,6 +1193,7 @@ function onKey(ev){
   else if(id==='set_fam'){ ev.preventDefault(); actions.saveFam(); }
   else if(id==='set_pin'){ ev.preventDefault(); actions.savePin(); }
   else if(id==='inv_name'){ ev.preventDefault(); inviteGuest(); }
+  else if(id==='live_pin'){ ev.preventDefault(); connectLive(); }
 }
 
 function init(){
@@ -1010,7 +1203,10 @@ function init(){
   app.addEventListener('change',onChange);
   app.addEventListener('keydown',onKey);
   window.addEventListener('hashchange',function(){ G=null; reply=null; ui.sheet=null; ui.editId=null; render(); });
+  document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible'&&live.pass) livePull(); });
+  live.pass=liveLoadPass();
   render();
+  if(live.pass) liveStart();
 }
 
 /* Expose the pure data rules so they can be checked without a browser. */
